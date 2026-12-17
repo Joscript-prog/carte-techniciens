@@ -1,0 +1,184 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex, nofollow">
+  <title>Qui appeler ? Carte des techniciens</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Barlow:wght@400;500;600;700&family=Barlow+Semi+Condensed:wght@500;600;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="lib/leaflet/leaflet.css">
+  <link rel="stylesheet" href="css/style.css">
+</head>
+<body class="is-locked">
+  <!-- Connexion -->
+  <div id="auth" class="auth" role="dialog" aria-modal="true" aria-labelledby="auth-title">
+    <div class="auth-card">
+      <h1 id="auth-title">Qui appeler&nbsp;?</h1>
+      <p class="lede">Carte des techniciens et de leurs secteurs. Accès réservé : connectez-vous avec le compte qui vous a été donné.</p>
+
+      <form id="login-form" class="auth-form">
+        <label>E-mail<input name="email" type="email" autocomplete="username" required></label>
+        <label>Mot de passe<input name="password" type="password" autocomplete="current-password" required></label>
+        <p class="form-error" id="login-error" hidden></p>
+        <button type="submit" class="btn btn-ink btn-block" id="login-btn">Se connecter</button>
+        <p class="muted small">Mot de passe oublié&nbsp;? Demandez à un administrateur de vous en donner un nouveau.</p>
+        <p id="install-link" hidden><button type="button" class="link-btn" id="show-install">Première installation : créer le compte administrateur</button></p>
+      </form>
+
+      <form id="install-form" class="auth-form" hidden>
+        <h2>Créer le compte administrateur</h2>
+        <p class="muted small">Une seule fois, avec le code d'installation reçu. Ce compte pourra ensuite donner l'accès aux autres.</p>
+        <label>Code d'installation<input name="code" autocomplete="off" required placeholder="XXXX-XXXX-XXXX"></label>
+        <label>Votre e-mail<input name="email" type="email" autocomplete="username" required></label>
+        <label>Mot de passe (8 caractères minimum)<input name="password" type="password" autocomplete="new-password" minlength="8" required></label>
+        <label>Confirmer le mot de passe<input name="password2" type="password" autocomplete="new-password" minlength="8" required></label>
+        <p class="form-error" id="install-error" hidden></p>
+        <button type="submit" class="btn btn-ink btn-block" id="install-btn">Créer le compte et me connecter</button>
+        <p><button type="button" class="link-btn" id="back-login">Retour à la connexion</button></p>
+      </form>
+
+      <div id="no-access" hidden>
+        <p class="warn">Ce compte n'a pas (ou plus) accès au site. Demandez à un administrateur de vous ajouter.</p>
+        <button type="button" class="btn" id="no-access-logout">Changer de compte</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="app">
+    <aside class="panel" aria-label="Recherche et résultats">
+      <header class="panel-head">
+        <div class="account">
+          <span id="account-who" class="muted"></span>
+          <button type="button" class="link-btn" id="btn-password">Mon mot de passe</button>
+          <button type="button" class="link-btn" id="btn-logout">Se déconnecter</button>
+        </div>
+        <h1>Qui appeler&nbsp;?</h1>
+        <p class="lede">Tapez un département, une ville ou une adresse&nbsp;: les techniciens du secteur s'affichent du plus proche au plus loin.</p>
+
+        <form class="search" id="search-form" role="search" autocomplete="off">
+          <label class="visually-hidden" for="q">Département, ville ou adresse</label>
+          <div class="search-box">
+            <input id="q" name="q" type="search" placeholder="92, Narbonne, 12 rue de la Paix Paris…"
+                   role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="suggestions">
+            <button type="submit" class="btn btn-ink">Chercher</button>
+          </div>
+          <ul id="suggestions" class="suggestions" role="listbox" hidden></ul>
+        </form>
+      </header>
+
+      <nav class="tabs" role="tablist">
+        <button role="tab" id="tab-results" aria-controls="view-results" aria-selected="true">Résultats</button>
+        <button role="tab" id="tab-techs" aria-controls="view-techs" aria-selected="false">Techniciens <span id="tech-count" class="count"></span></button>
+        <button role="tab" id="tab-import" aria-controls="view-import" aria-selected="false" class="admin-only">Import</button>
+        <button role="tab" id="tab-acces" aria-controls="view-acces" aria-selected="false" class="admin-only">Accès</button>
+      </nav>
+
+      <section id="view-results" class="view" role="tabpanel" aria-labelledby="tab-results">
+        <div id="results">
+          <div class="empty">
+            <p>Commencez par une recherche, ou cliquez sur un département de la carte.</p>
+            <p class="muted">Plus un département est foncé, plus il y a d'équipes qui le couvrent. Les départements gris ne sont couverts par personne.</p>
+          </div>
+        </div>
+      </section>
+
+      <section id="view-techs" class="view" role="tabpanel" aria-labelledby="tab-techs" hidden>
+        <div class="toolbar">
+          <input id="tech-filter" type="search" placeholder="Filtrer par nom, société, ville ou département" aria-label="Filtrer les techniciens">
+          <button type="button" id="btn-add" class="btn admin-only">Ajouter</button>
+        </div>
+        <ul id="tech-list" class="tech-list"></ul>
+        <p class="list-foot"><button type="button" id="btn-export-xlsx" class="link-btn">Exporter la liste en Excel</button></p>
+      </section>
+
+      <section id="view-import" class="view" role="tabpanel" aria-labelledby="tab-import" hidden>
+        <div class="import-intro">
+          <h2>Ajouter des techniciens depuis Excel</h2>
+          <p>Une ligne par technicien. Les colonnes sont reconnues automatiquement (nom, prénom, CP, ville, téléphone, e-mail, départements…) et vous pouvez corriger la correspondance avant d'importer. L'import est visible tout de suite par toute l'équipe.</p>
+          <p><a href="modele-import-techniciens.xlsx" download>Télécharger le modèle Excel</a></p>
+          <label class="file-drop" id="file-drop">
+            <input type="file" id="file-input" accept=".xlsx,.xls,.xlsm,.csv,.ods">
+            <span><strong>Choisir un fichier</strong> ou le déposer ici</span>
+            <span class="muted">.xlsx, .xls, .csv</span>
+          </label>
+        </div>
+        <div id="import-mapping"></div>
+      </section>
+
+      <section id="view-acces" class="view" role="tabpanel" aria-labelledby="tab-acces" hidden>
+        <h2 class="view-title">Personnes qui ont accès</h2>
+        <p class="muted small">Consultation : voit la carte et les numéros. Administrateur : peut aussi modifier la liste, importer et gérer les accès.</p>
+        <ul id="members" class="members"></ul>
+        <form id="member-form" class="member-form">
+          <h3>Donner l'accès à quelqu'un</h3>
+          <label>E-mail<input name="email" type="email" required autocomplete="off"></label>
+          <label>Mot de passe provisoire (8 caractères min.)<input name="password" type="text" minlength="8" required autocomplete="off"></label>
+          <label>Rôle
+            <select name="role"><option value="lecture">Consultation</option><option value="admin">Administrateur</option></select>
+          </label>
+          <p class="form-error" id="member-error" hidden></p>
+          <button type="submit" class="btn btn-ink">Créer l'accès</button>
+          <p class="muted small">Transmettez l'e-mail et le mot de passe à la personne : elle pourra le changer avec « Mon mot de passe ».</p>
+        </form>
+      </section>
+
+      <footer class="panel-foot" id="status" aria-live="polite"></footer>
+    </aside>
+
+    <main class="map-wrap">
+      <div id="map" aria-label="Carte des secteurs"></div>
+      <div class="legend" id="legend"></div>
+      <button type="button" id="btn-overview" class="map-chip" hidden>Vue d'ensemble</button>
+    </main>
+  </div>
+
+  <dialog id="edit-dialog" class="dialog">
+    <form method="dialog" id="edit-form">
+      <h2 id="edit-title">Technicien</h2>
+      <div class="grid-form">
+        <label>Nom<input name="nom" required></label>
+        <label>Prénom<input name="prenom"></label>
+        <label>Société / équipe<input name="societe" list="societes"></label>
+        <label>Code<input name="code"></label>
+        <label class="span-2">Adresse<input name="adresse"></label>
+        <label>Code postal<input name="cp" inputmode="numeric"></label>
+        <label>Ville<input name="ville"></label>
+        <label>Téléphone<input name="tel" inputmode="tel"></label>
+        <label>Téléphone 2<input name="tel2" inputmode="tel"></label>
+        <label class="span-2">E-mail<input name="email" type="email"></label>
+        <label class="span-2">Départements couverts<input name="departements" placeholder="75;92;93" required></label>
+        <label class="span-2">Consigne d'appel<textarea name="consigne" rows="2" placeholder="Ex. : peut donner des dates, sinon appeler…"></textarea></label>
+      </div>
+      <datalist id="societes"></datalist>
+      <p class="form-error" id="edit-error" hidden></p>
+      <div class="btn-row end">
+        <button type="button" class="btn" id="edit-cancel">Annuler</button>
+        <button type="submit" class="btn btn-ink" id="edit-save">Enregistrer</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="pwd-dialog" class="dialog dialog-s">
+    <form method="dialog" id="pwd-form">
+      <h2>Changer mon mot de passe</h2>
+      <div class="grid-form one">
+        <label>Nouveau mot de passe (8 caractères min.)<input name="password" type="password" autocomplete="new-password" minlength="8" required></label>
+        <label>Confirmer<input name="password2" type="password" autocomplete="new-password" minlength="8" required></label>
+      </div>
+      <p class="form-error" id="pwd-error" hidden></p>
+      <div class="btn-row end">
+        <button type="button" class="btn" id="pwd-cancel">Annuler</button>
+        <button type="submit" class="btn btn-ink">Enregistrer</button>
+      </div>
+    </form>
+  </dialog>
+
+  <script src="lib/leaflet/leaflet.js"></script>
+  <script src="lib/supabase/supabase.js"></script>
+  <script src="js/config.js"></script>
+  <script src="data/departements.js"></script>
+  <script src="js/app.js"></script>
+</body>
+</html>
