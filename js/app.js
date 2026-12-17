@@ -885,8 +885,12 @@
     { k: 'departements', label: 'Départements couverts', req: true, syn: ['departements', 'departement', 'depts', 'dept', 'secteur', 'secteurs', 'zone', 'zones', 'zone d intervention', 'departements couverts', 'dep', 'deps'] },
     { k: 'consigne', label: "Consigne d'appel", syn: ['consigne', 'consigne d appel', 'remarque', 'remarques', 'commentaire', 'commentaires', 'notes', 'observations', 'info', 'infos'] },
     { k: 'type', label: 'Type', syn: ['type', 'metier', 'categorie', 'activite'] },
-    { k: 'date', label: 'Date', syn: ['date', 'date ajout', 'date d ajout', 'date creation', 'date de creation', 'date entree'] }
+    { k: 'date', label: 'Date', syn: ['date', 'date ajout', 'date d ajout', 'date creation', 'date de creation', 'date entree'] },
+    { k: 'bloque', label: 'Bloqué (lignes cochées non importées)', syn: ['bloque', 'bloquee', 'bloques', 'bloquees'] }
   ];
+  const RE_PHONE = /^(\+|00)?[\d\s.\-()]{9,}$/;
+  const RE_DEPTS = /^\s*(\d{1,3}|2[ab])(\s*[;,/|+ ]\s*(\d{1,3}|2[ab]))*\s*[;,]?\s*$/i;
+  const RE_DEPTS_MULTI = /^\s*(\d{1,3}|2[ab])(\s*[;,/|+]\s*(\d{1,3}|2[ab]))+\s*[;,]?\s*$/i;
   const IMP = { rows: [], cols: [], mapping: {}, wb: null, fileName: '' };
 
   function loadScript(src) {
@@ -937,28 +941,66 @@
 
   function prepareSheet(name) {
     IMP.sheet = name;
-    const rows = sheetRows(name).filter((r) => r.some((c) => c));
+    prepareRows(sheetRows(name), IMP.fileName);
+  }
+
+  /** Lignes collées depuis l'outil (colonnes séparées par des tabulations) */
+  function preparePaste(text) {
+    const lines = String(text || '').replace(/\r/g, '').split('\n').filter((l) => l.trim());
+    if (!lines.length) return;
+    if (!lines.some((l) => l.includes('\t'))) {
+      $('#import-mapping').innerHTML = '<div class="import-report has-warn">Collage non reconnu : copiez les lignes directement depuis le tableau de votre outil (ou depuis Excel) pour garder les colonnes.</div>';
+      return;
+    }
+    IMP.wb = null; IMP.sheet = null; IMP.fileName = 'Lignes collées';
+    prepareRows(lines.map((l) => l.split('\t')), IMP.fileName);
+  }
+
+  function colRatio(ci, re) {
+    const vals = IMP.rows.slice(0, 40).map((r) => r[ci]).filter(Boolean);
+    return vals.length ? vals.filter((v) => re.test(v)).length / vals.length : null;
+  }
+
+  // Les titres collent-ils au contenu ? (sinon : lignes collées décalées sous un en-tête)
+  function headerConsistent(m) {
+    const checks = { email: /@/, cp: /^\d{4,5}$/, tel: RE_PHONE, tel2: RE_PHONE, departements: RE_DEPTS };
+    return Object.keys(checks).every((k) => {
+      if (m[k] == null) return true;
+      const r = colRatio(m[k], checks[k]);
+      return r === null || r >= 0.5;
+    });
+  }
+
+  function prepareRows(rawRows, label) {
+    const rows = rawRows.map((r) => r.map((c) => str(c))).filter((r) => r.some((c) => c));
     let hIdx = -1, best = 1;
-    rows.slice(0, 10).forEach((r, i) => { const s = headerScore(r); if (s > best) { best = s; hIdx = i; } });
-    const width = rows.reduce((m, r) => Math.max(m, r.length), 0);
+    rows.slice(0, 10).forEach((r, i) => { const sc = headerScore(r); if (sc > best) { best = sc; hIdx = i; } });
+    const width = rows.reduce((mx, r) => Math.max(mx, r.length), 0);
     const header = hIdx >= 0 ? rows[hIdx] : [];
-    IMP.cols = Array.from({ length: width }, (_, i) => ({ i, name: str(header[i]) || 'Colonne ' + colLetter(i), letter: colLetter(i) }));
+    IMP.label = label;
     IMP.rows = rows.slice(hIdx + 1);
     IMP.hasHeader = hIdx >= 0;
-    // ne garder que les colonnes non vides
-    IMP.cols = IMP.cols.filter((c) => (IMP.hasHeader && str(header[c.i])) || IMP.rows.some((r) => r[c.i]));
-    IMP.mapping = guessMapping();
-    const bc = IMP.hasHeader ? IMP.cols.find((c) => /^bloque(e|s|es)?$/.test(norm(c.name))) : null;
-    IMP.blockCol = bc ? bc.i : null;
+    const allCols = Array.from({ length: width }, (_, i) => ({ i, name: str(header[i]), letter: colLetter(i) }));
+    const withValues = allCols.filter((c) => IMP.rows.some((r) => r[c.i]));
+    IMP.useHeader = IMP.hasHeader;
+    IMP.headerIgnored = false;
+    IMP.cols = IMP.hasHeader ? allCols.filter((c) => c.name || IMP.rows.some((r) => r[c.i])) : withValues;
+    let m = guessMapping(IMP.useHeader);
+    if (IMP.useHeader && !headerConsistent(m)) {
+      IMP.useHeader = false; IMP.headerIgnored = true;
+      IMP.cols = withValues;
+      m = guessMapping(false);
+    }
+    IMP.mapping = m;
     IMP.skipBlocked = true;
     renderMapping();
   }
 
-  function guessMapping() {
+  function guessMapping(useHeader) {
     const m = {};
     const used = new Set();
     const assign = (k, col) => { if (m[k] == null && col != null && !used.has(col)) { m[k] = col; used.add(col); } };
-    if (IMP.hasHeader) {
+    if (useHeader) {
       // 1) correspondance exacte
       IMP.cols.forEach((c) => {
         const h = norm(c.name);
@@ -968,27 +1010,31 @@
       });
       // 2) l'en-tête contient un synonyme (le plus long d'abord)
       const pairs = [];
-      FIELDS.forEach((f) => f.syn.forEach((s) => { if (s.length >= 3) pairs.push([f.k, s]); }));
+      FIELDS.forEach((f) => f.syn.forEach((sy) => { if (sy.length >= 3) pairs.push([f.k, sy]); }));
       pairs.sort((a, b) => b[1].length - a[1].length);
-      pairs.forEach(([k, s]) => IMP.cols.forEach((c) => {
+      pairs.forEach(([k, sy]) => IMP.cols.forEach((c) => {
         const h = ' ' + norm(c.name) + ' ';
-        if (m[k] == null && !used.has(c.i) && h.includes(' ' + s + ' ')) assign(k, c.i);
+        if (m[k] == null && !used.has(c.i) && h.includes(' ' + sy + ' ')) assign(k, c.i);
       }));
     }
     // 3) reconnaissance par le contenu
-    const sample = IMP.rows.slice(0, 40);
-    const ratio = (ci, re) => { const vals = sample.map((r) => r[ci]).filter(Boolean); return vals.length ? vals.filter((v) => re.test(v)).length / vals.length : 0; };
+    const ratio = (ci, re) => colRatio(ci, re) || 0;
     const free = () => IMP.cols.filter((c) => !used.has(c.i));
-    const sniff = (k, re, min) => { if (m[k] != null) return; const c = free().map((c) => [c.i, ratio(c.i, re)]).sort((a, b) => b[1] - a[1])[0]; if (c && c[1] >= (min || 0.6)) assign(k, c[0]); };
+    const sniff = (k, re, min) => { if (m[k] != null) return; const c = free().map((x) => [x.i, ratio(x.i, re)]).sort((a, b) => b[1] - a[1])[0]; if (c && c[1] >= (min || 0.6)) assign(k, c[0]); };
     sniff('email', /@/);
-    sniff('departements', /^\s*(\d{1,3}|2[ab])(\s*[;,/|+]\s*(\d{1,3}|2[ab]))+\s*[;,]?\s*$/i);
+    if (m.departements == null) {   // de préférence la colonne avec des listes « 69;42;38 »
+      const c = free().map((x) => [x.i, ratio(x.i, RE_DEPTS), ratio(x.i, RE_DEPTS_MULTI)])
+        .filter((x) => x[1] >= 0.8 && x[2] > 0)
+        .sort((a, b) => b[2] - a[2] || b[1] - a[1] || b[0] - a[0])[0];
+      if (c) assign('departements', c[0]);
+    }
     sniff('code', /^[a-z]{2,4}\d{2,3}[a-z]?-\w+$/i);
     sniff('cp', /^\d{4,5}$/);
-    const phoneRe = /^(\+|00)?[\d\s.\-()]{9,}$/;
-    sniff('tel', phoneRe);
-    sniff('tel2', phoneRe, 0.3);
+    sniff('tel', RE_PHONE);
+    sniff('tel2', RE_PHONE, 0.3);
     sniff('date', /^\d{1,2}[/.-]\d{1,2}[/.-]\d{2,4}$/);
-    // 4) voisinage typique : CODE, NOM, PRÉNOM … ADRESSE, CP, VILLE
+    if (m.departements == null) sniff('departements', RE_DEPTS, 0.8);   // lignes avec un seul département
+    // 4) voisinage typique de l'extract : [Bloqué] CODE, NOM, PRÉNOM … ADRESSE, CP, VILLE
     const isText = (ci) => ratio(ci, /[a-zà-ÿ]/i) >= 0.6;
     const exists = (ci) => IMP.cols.some((c) => c.i === ci);
     if (m.nom == null && m.code != null && exists(m.code + 1) && isText(m.code + 1)) assign('nom', m.code + 1);
@@ -998,11 +1044,12 @@
       const prev = IMP.cols.filter((c) => c.i < m.cp && !used.has(c.i)).pop();
       if (prev && ratio(prev.i, /\d+.*[a-z]{3,}/i) >= 0.3) assign('adresse', prev.i);
     }
+    if (m.bloque == null && m.code != null && exists(m.code - 1) && ratio(m.code - 1, /^(1|x|oui|o|vrai|true|yes|y|✓|✔|☑)$/i) === 1) assign('bloque', m.code - 1);
     return m;
   }
 
   const isChecked = (v) => /^(1|x|oui|o|vrai|true|yes|y|✓|✔|☑)$/i.test(str(v));
-  const isBlockedRow = (r) => IMP.blockCol != null && IMP.skipBlocked && isChecked(r[IMP.blockCol]);
+  const isBlockedRow = (r) => IMP.mapping.bloque != null && IMP.skipBlocked && isChecked(r[IMP.mapping.bloque]);
 
   function mappedRow(r) {
     const o = {};
@@ -1014,20 +1061,21 @@
     const box = $('#import-mapping');
     const opts = (k) => '<option value="">Ne pas importer</option>' + IMP.cols.map((c) => {
       const ex = (IMP.rows.find((r) => r[c.i]) || [])[c.i] || '';
-      const lbl = c.letter + ' : ' + (IMP.hasHeader ? c.name : 'ex. ' + ex.slice(0, 24));
+      const lbl = c.letter + ' : ' + (IMP.useHeader && c.name ? c.name : 'ex. ' + ex.slice(0, 24));
       return '<option value="' + c.i + '"' + (IMP.mapping[k] === c.i ? ' selected' : '') + '>' + esc(lbl) + '</option>';
     }).join('');
     const named = IMP.rows.filter((r) => { const o = mappedRow(r); return o.nom || o.code; });
-    const blocked = IMP.blockCol == null ? [] : named.filter((r) => isChecked(r[IMP.blockCol]));
-    const valid = IMP.skipBlocked ? named.filter((r) => !isChecked(r[IMP.blockCol])) : named;
-    const sheets = IMP.wb.SheetNames.length > 1
+    const bc = IMP.mapping.bloque;
+    const blocked = bc == null ? [] : named.filter((r) => isChecked(r[bc]));
+    const valid = named.filter((r) => !isBlockedRow(r));
+    const sheets = IMP.wb && IMP.wb.SheetNames.length > 1
       ? '<label class="map-grid" style="margin-bottom:10px"><span>Feuille</span><select id="imp-sheet">' + IMP.wb.SheetNames.map((n) => '<option' + (n === IMP.sheet ? ' selected' : '') + '>' + esc(n) + '</option>').join('') + '</select></label>' : '';
     const prev = valid.slice(0, 5).map(mappedRow);
     const shownFields = FIELDS.filter((f) => IMP.mapping[f.k] != null);
     box.innerHTML = '<div class="mapping"><h3>Correspondance des colonnes</h3>' +
-      '<p class="muted">' + esc(IMP.fileName) + ' : ' + valid.length + ' ligne' + (valid.length > 1 ? 's' : '') + ' à importer' + (IMP.hasHeader ? '' : ' (pas de ligne d\'en-tête détectée : colonnes reconnues d\'après leur contenu)') + '. Vérifiez les correspondances ci-dessous.</p>' +
+      '<p class="muted">' + esc(IMP.fileName) + ' : ' + valid.length + ' ligne' + (valid.length > 1 ? 's' : '') + ' à importer' + (IMP.headerIgnored ? ' (les titres de colonnes ne correspondent pas au contenu, lignes probablement décalées : colonnes reconnues d\'après leur contenu)' : IMP.hasHeader ? '' : ' (sans ligne de titres : colonnes reconnues d\'après leur contenu)') + '. Vérifiez les correspondances ci-dessous.</p>' +
       sheets +
-      (IMP.blockCol != null ? '<label class="radio-row"><span><input type="checkbox" id="imp-skip-blocked"' + (IMP.skipBlocked ? ' checked' : '') + '> Ne pas importer les techniciens cochés « Bloqué » (' + blocked.length + ' dans ce fichier)</span></label>' : '') +
+      (bc != null ? '<label class="radio-row"><span><input type="checkbox" id="imp-skip-blocked"' + (IMP.skipBlocked ? ' checked' : '') + '> Ne pas importer les techniciens cochés « Bloqué » (' + blocked.length + ' dans ce fichier)</span></label>' : '') +
       '<div class="map-grid">' + FIELDS.map((f) => '<span class="' + (f.req ? 'req' : '') + '">' + esc(f.label) + '</span><select data-field="' + f.k + '">' + opts(f.k) + '</select>').join('') + '</div>' +
       (prev.length ? '<div class="preview"><table><thead><tr>' + shownFields.map((f) => '<th>' + esc(f.label) + '</th>').join('') + '</tr></thead><tbody>' +
         prev.map((o) => '<tr>' + shownFields.map((f) => '<td>' + esc(o[f.k]) + '</td>').join('') + '</tr>').join('') + '</tbody></table></div>' : '') +
@@ -1098,6 +1146,7 @@
       return;
     }
     await refreshFromDb();
+    pasteBox.value = '';
     if (blockedNames.length) warnings.unshift(blockedNames.length + ' technicien' + (blockedNames.length > 1 ? 's' : '') + ' « Bloqué » non importé' + (blockedNames.length > 1 ? 's' : '') + (blockedInList.length && mode !== 'replace' ? ' ; déjà dans la liste, à supprimer si besoin : ' + blockedInList.join(', ') : ''));
     $('#import-mapping').innerHTML = '<div class="import-report' + (warnings.length ? ' has-warn' : '') + '"><strong>Import terminé.</strong> ' +
       added + ' ajouté' + (added > 1 ? 's' : '') + ', ' + updated + ' mis à jour' + (skipped ? ', ' + skipped + ' ligne' + (skipped > 1 ? 's' : '') + ' vide' + (skipped > 1 ? 's' : '') + ' ignorée' + (skipped > 1 ? 's' : '') : '') + '. La liste est à jour pour toute l\'équipe.' +
@@ -1214,6 +1263,9 @@
   ['dragenter', 'dragover'].forEach((ev) => drop.addEventListener(ev, (e) => { e.preventDefault(); drop.classList.add('drag'); }));
   ['dragleave', 'drop'].forEach((ev) => drop.addEventListener(ev, (e) => { e.preventDefault(); drop.classList.remove('drag'); }));
   drop.addEventListener('drop', (e) => { const f = e.dataTransfer.files[0]; if (f) handleFile(f); });
+  const pasteBox = $('#paste-input');
+  pasteBox.addEventListener('paste', () => setTimeout(() => preparePaste(pasteBox.value), 0));
+  $('#paste-go').addEventListener('click', () => preparePaste(pasteBox.value));
   $('#import-mapping').addEventListener('change', (e) => {
     if (e.target.id === 'imp-sheet') return prepareSheet(e.target.value);
     if (e.target.id === 'imp-skip-blocked') { IMP.skipBlocked = e.target.checked; return renderMapping(); }

@@ -103,6 +103,11 @@
             <span><strong>Choisir un fichier</strong> ou le déposer ici</span>
             <span class="muted">.xlsx, .xls, .csv</span>
           </label>
+          <div class="paste">
+            <label for="paste-input"><strong>Ou collez directement</strong> des lignes copiées depuis votre outil (une ou plusieurs, avec ou sans la ligne de titres) :</label>
+            <textarea id="paste-input" rows="3" placeholder="Ctrl+V ici"></textarea>
+            <button type="button" class="btn btn-s" id="paste-go">Analyser les lignes collées</button>
+          </div>
         </div>
         <div id="import-mapping"></div>
       </section>
